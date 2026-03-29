@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>iMessage Backup</title>
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+
+<header class="nav-header">
+  <span class="nav-title">iMessage Backup</span>
+  <span class="nav-meta">{{ summaries|length }} conversations · {{ total_messages }} messages · {{ export_date }}</span>
+</header>
+
+<div class="search-box">
+  <input id="convo-search" class="search-input" type="search"
+         placeholder="Filter conversations…" autocomplete="off">
+</div>
+
+<div class="page-header">
+  <h1 class="page-title">Conversations</h1>
+  <p class="page-subtitle">Backed up from <code>{{ source_db }}</code></p>
+</div>
+
+<ul class="convo-list">
+{% for s in summaries %}
+  <li class="convo-card">
+    <a href="html/{{ s.html_filename }}">
+      <div class="convo-avatar {{ 'group' if s.is_group else '' }} {{ 'sms' if s.service == 'SMS' else '' }}">
+        {{ s.avatar_letter }}
+      </div>
+      <div class="convo-info">
+        <div class="convo-name">{{ s.display_name }}</div>
+        <div class="convo-meta">
+          {{ s.message_count_written }} messages
+          {%- if s.icloud_placeholder_count %} · {{ s.icloud_placeholder_count }} iCloud{% endif %}
+          {%- if s.service == 'SMS' %} <span class="convo-badge sms">SMS</span>{% endif %}
+          {%- if s.is_group %} <span class="convo-badge">Group</span>{% endif %}
+        </div>
+      </div>
+    </a>
+  </li>
+{% endfor %}
+</ul>
+
+<footer class="stats-footer">
+  iMessage Backup · Exported {{ export_date }}
+  {%- if consistency_passed is not none %}
+    · Consistency:
+    {%- if consistency_passed %} <span style="color:var(--success)">✓ Passed</span>
+    {%- else %} <span style="color:var(--danger)">✗ Failed</span>{% endif %}
+  {%- endif %}
+</footer>
+
+<script src="assets/script.js"></script>
+</body>
+</html>

@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>{{ chat.display_name or chat.chat_identifier }} — iMessage Backup</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<header class="nav-header">
+  <a href="../index.html" class="nav-back">All Conversations</a>
+  <span class="nav-title">
+    {%- if chat.is_group -%}
+      {{ chat.display_name or "Group Chat" }}
+    {%- elif chat.handle_ids -%}
+      {{ contact_names.get(chat.handle_ids[0]) or chat.chat_identifier }}
+    {%- else -%}
+      {{ chat.chat_identifier }}
+    {%- endif -%}
+  </span>
+  <span class="nav-meta">{{ chat.message_count }} messages</span>
+</header>
+
+<div class="search-box">
+  <input id="search-input" class="search-input" type="search"
+         placeholder="Search messages… (press / to focus)" autocomplete="off">
+</div>
+
+<div class="conversation" id="conversation">
+
+{% set ns = namespace(last_date="") %}
+{% for message in messages %}
+  {% if message.is_tapback %}{% continue %}{% endif %}
+
+  {% set msg_date = message.date.strftime('%Y-%m-%d') %}
+  {% if msg_date != ns.last_date %}
+    {% set ns.last_date = msg_date %}
+    <div class="date-separator">{{ message.date.strftime('%A, %B %-d, %Y') }}</div>
+  {% endif %}
+
+  <div class="message-row {{ 'sent' if message.is_from_me else 'received' }}"
+       data-guid="{{ message.guid }}" id="msg-{{ message.rowid }}">
+
+    {% if not message.is_from_me and chat.is_group %}
+      <span class="sender-name">
+        {{- contact_names.get(message.handle_id) or (handles[message.handle_id].identifier if message.handle_id in handles else 'Unknown') -}}
+      </span>
+    {% endif %}
+
+    <div class="bubble
+      {{- ' placeholder' if message.is_icloud_placeholder else '' -}}
+      {{- ' is-reply' if message.is_thread_reply else '' -}}">
+
+      {% if message.is_thread_reply %}
+        <div class="reply-context">↩ Reply in thread</div>
+      {% endif %}
+
+      {% if message.is_icloud_placeholder %}
+        <span class="bubble-text">[ Message not available — stored in iCloud ]</span>
+      {% else %}
+        {% if message.text %}<span class="bubble-text">{{ message.text }}</span>{% endif %}
+
+        {% if message.attachments %}
+          <div class="attachments">
+            {% for att in message.attachments %}
+              {% if att.originally_missing %}
+                <div class="attachment-missing">📎 Attachment not available{% if att.filename %} ({{ att.filename.name }}){% endif %}</div>
+              {% elif att.mime_type and att.mime_type.startswith('image/') %}
+                <img class="attachment-image lazy"
+                     data-src="{{ att.dest_path.relative_to(output_dir) if att.dest_path else '#' }}"
+                     alt="Image attachment" loading="lazy">
+              {% elif att.mime_type and att.mime_type.startswith('video/') %}
+                <video class="attachment-video" controls preload="none">
+                  <source src="{{ att.dest_path.relative_to(output_dir) if att.dest_path else '#' }}" type="{{ att.mime_type }}">
+                </video>
+              {% elif att.mime_type and att.mime_type.startswith('audio/') %}
+                <audio class="attachment-audio" controls preload="none">
+                  <source src="{{ att.dest_path.relative_to(output_dir) if att.dest_path else '#' }}" type="{{ att.mime_type }}">
+                </audio>
+              {% else %}
+                <a class="attachment-file"
+                   href="{{ att.dest_path.relative_to(output_dir) if att.dest_path else '#' }}" download>
+                  <span class="attachment-file-icon">📎</span>
+                  {{ att.filename.name if att.filename else 'Attachment' }}
+                </a>
+              {% endif %}
+            {% endfor %}
+          </div>
+        {% endif %}
+
+        {% if message.service == 'SMS' %}<span class="service-badge">SMS</span>{% endif %}
+      {% endif %}
+    </div>
+
+    {% if message.tapbacks %}
+      <div class="tapbacks">
+        {% for tb in message.tapbacks %}
+          {% if tb.reaction_type in reaction_emoji %}
+            <span class="tapback-chip" title="{{ reaction_labels.get(tb.reaction_type, '') }}">{{ reaction_emoji[tb.reaction_type] }}</span>
+          {% endif %}
+        {% endfor %}
+      </div>
+    {% endif %}
+
+    <span class="msg-time">{{ message.date.strftime('%-I:%M %p') }}</span>
+
+  </div>
+{% endfor %}
+
+</div>
+
+<footer class="stats-footer">
+  {{ chat.message_count }} messages
+  {%- if icloud_placeholder_count %} · {{ icloud_placeholder_count }} iCloud placeholders{% endif %}
+  · Exported {{ export_date }}
+</footer>
+
+<script src="../assets/script.js"></script>
+</body>
+</html>

@@ -1,0 +1,237 @@
+/* iMessage Backup Viewer — Style Sheet */
+/* Supports light and dark mode automatically */
+
+:root {
+  --bg: #f2f2f7;
+  --surface: #ffffff;
+  --bubble-sent: #007aff;
+  --bubble-sent-text: #ffffff;
+  --bubble-received: #e9e9eb;
+  --bubble-received-text: #000000;
+  --text-primary: #000000;
+  --text-secondary: #6d6d72;
+  --text-timestamp: #8e8e93;
+  --border: #c6c6c8;
+  --accent: #007aff;
+  --danger: #ff3b30;
+  --success: #34c759;
+  --shadow: rgba(0,0,0,0.08);
+  --radius-bubble: 18px;
+  --radius-card: 12px;
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #000000;
+    --surface: #1c1c1e;
+    --bubble-sent: #0a84ff;
+    --bubble-sent-text: #ffffff;
+    --bubble-received: #2c2c2e;
+    --bubble-received-text: #ffffff;
+    --text-primary: #ffffff;
+    --text-secondary: rgba(235,235,245,0.8);
+    --text-timestamp: #8e8e93;
+    --border: #38383a;
+    --accent: #0a84ff;
+    --shadow: rgba(0,0,0,0.4);
+  }
+}
+
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+html { font-size: 16px; -webkit-text-size-adjust: 100%; }
+
+body {
+  font-family: var(--font);
+  background: var(--bg);
+  color: var(--text-primary);
+  line-height: 1.5;
+  min-height: 100vh;
+}
+
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+/* ─── Navigation ─────────────────────────────────────── */
+.nav-header {
+  position: sticky; top: 0; z-index: 100;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 12px 20px;
+  display: flex; align-items: center; gap: 16px;
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+
+.nav-back { font-size: 0.95rem; color: var(--accent); display: flex; align-items: center; gap: 4px; }
+.nav-back::before { content: "‹"; font-size: 1.4rem; line-height: 1; }
+
+.nav-title {
+  font-size: 1rem; font-weight: 600; flex: 1;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+
+.nav-meta { font-size: 0.8rem; color: var(--text-secondary); }
+
+/* ─── Search ──────────────────────────────────────────── */
+.search-box {
+  padding: 12px 20px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+
+.search-input {
+  width: 100%; padding: 8px 14px;
+  border-radius: 10px; border: 1px solid var(--border);
+  background: var(--bg); color: var(--text-primary);
+  font-family: var(--font); font-size: 0.95rem;
+  outline: none; transition: border-color 0.2s;
+}
+.search-input:focus { border-color: var(--accent); }
+
+/* ─── Index page ─────────────────────────────────────── */
+.page-header { padding: 24px 20px 12px; }
+.page-title { font-size: 1.6rem; font-weight: 700; }
+.page-subtitle { font-size: 0.9rem; color: var(--text-secondary); margin-top: 4px; }
+
+.convo-list { list-style: none; padding: 0 12px 40px; }
+
+.convo-card {
+  background: var(--surface);
+  border-radius: var(--radius-card);
+  margin-bottom: 8px;
+  overflow: hidden;
+  box-shadow: 0 1px 3px var(--shadow);
+  transition: transform 0.1s, box-shadow 0.1s;
+}
+.convo-card:hover { transform: translateY(-1px); box-shadow: 0 4px 12px var(--shadow); }
+
+.convo-card a {
+  display: flex; align-items: center;
+  padding: 14px 16px; gap: 14px;
+  color: var(--text-primary); text-decoration: none;
+}
+
+.convo-avatar {
+  width: 48px; height: 48px; border-radius: 50%;
+  background: var(--accent);
+  display: flex; align-items: center; justify-content: center;
+  font-size: 1.3rem; font-weight: 600; color: white; flex-shrink: 0;
+}
+.convo-avatar.group { background: linear-gradient(135deg, #5856d6, #007aff); font-size: 1.1rem; }
+.convo-avatar.sms { background: #34c759; }
+
+.convo-info { flex: 1; min-width: 0; }
+.convo-name { font-size: 1rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.convo-meta { font-size: 0.82rem; color: var(--text-secondary); margin-top: 2px; }
+
+.convo-badge {
+  font-size: 0.78rem; font-weight: 600; padding: 2px 8px;
+  border-radius: 10px; background: var(--bubble-received); color: var(--text-secondary);
+}
+.convo-badge.sms { background: rgba(52,199,89,0.12); color: #34c759; }
+
+/* ─── Conversation view ──────────────────────────────── */
+.conversation { max-width: 740px; margin: 0 auto; padding: 16px 12px 60px; }
+
+.date-separator {
+  text-align: center; padding: 12px 0 4px;
+  color: var(--text-timestamp); font-size: 0.78rem; font-weight: 500;
+  letter-spacing: 0.02em; text-transform: uppercase;
+}
+
+.message-row { display: flex; flex-direction: column; margin-bottom: 3px; }
+.message-row.sent { align-items: flex-end; }
+.message-row.received { align-items: flex-start; }
+
+.sender-name { font-size: 0.78rem; color: var(--text-secondary); margin-left: 14px; margin-bottom: 3px; }
+
+.bubble {
+  max-width: min(72%, 520px);
+  padding: 9px 13px;
+  border-radius: var(--radius-bubble);
+  position: relative;
+  word-wrap: break-word; overflow-wrap: break-word;
+}
+
+.sent .bubble {
+  background: var(--bubble-sent);
+  color: var(--bubble-sent-text);
+  border-bottom-right-radius: 4px;
+}
+.received .bubble {
+  background: var(--bubble-received);
+  color: var(--bubble-received-text);
+  border-bottom-left-radius: 4px;
+}
+
+.bubble-text { font-size: 0.975rem; line-height: 1.45; white-space: pre-wrap; }
+
+.bubble.is-reply { border-left: 3px solid rgba(255,255,255,0.5); padding-left: 10px; }
+.received .bubble.is-reply { border-left-color: var(--accent); }
+
+.reply-context { font-size: 0.78rem; opacity: 0.7; margin-bottom: 5px; font-style: italic; }
+
+.msg-time { font-size: 0.72rem; color: var(--text-timestamp); padding: 2px 4px; margin-top: 1px; }
+.sent .msg-time { text-align: right; }
+
+.tapbacks { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 4px; }
+.tapback-chip {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 12px; padding: 1px 7px; font-size: 0.82rem;
+  box-shadow: 0 1px 2px var(--shadow);
+}
+
+.bubble.placeholder {
+  background: transparent; border: 1px dashed var(--border);
+  color: var(--text-secondary); font-style: italic; font-size: 0.88rem;
+}
+
+.service-badge {
+  display: inline-block; font-size: 0.7rem; font-weight: 600;
+  padding: 1px 5px; border-radius: 4px; margin-left: 4px; vertical-align: middle;
+  background: rgba(52,199,89,0.12); color: #34c759; letter-spacing: 0.03em;
+}
+
+/* ─── Attachments ─────────────────────────────────────── */
+.attachments { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+
+.attachment-image {
+  max-width: 280px; max-height: 360px; border-radius: 12px;
+  object-fit: cover; cursor: pointer; display: block; background: var(--bg);
+}
+.attachment-image.lazy { min-height: 80px; background: var(--bg); }
+
+.attachment-video { max-width: 280px; border-radius: 12px; display: block; }
+.attachment-audio { width: 240px; border-radius: 8px; }
+
+.attachment-file {
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 8px 12px; background: var(--bg);
+  border: 1px solid var(--border); border-radius: 10px;
+  font-size: 0.88rem; color: var(--text-primary);
+  max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.attachment-file-icon { font-size: 1.4rem; flex-shrink: 0; }
+
+.attachment-missing {
+  font-size: 0.82rem; color: var(--text-secondary); font-style: italic;
+  padding: 6px 10px; background: var(--bg); border-radius: 8px; border: 1px dashed var(--border);
+}
+
+/* ─── Stats footer ────────────────────────────────────── */
+.stats-footer {
+  text-align: center; padding: 20px;
+  color: var(--text-secondary); font-size: 0.82rem;
+  border-top: 1px solid var(--border); margin-top: 24px;
+}
+
+/* ─── Utilities ───────────────────────────────────────── */
+.hidden { display: none !important; }
+
+.pill {
+  display: inline-block; padding: 2px 8px;
+  border-radius: 10px; font-size: 0.78rem; font-weight: 600;
+  background: var(--accent); color: white;
+}
