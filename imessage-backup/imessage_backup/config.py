@@ -69,7 +69,11 @@ def resolve_config(args: argparse.Namespace) -> Config:
     if args.since:
         since = datetime.strptime(args.since, "%Y-%m-%d").replace(tzinfo=timezone.utc)
     if args.until:
-        until = datetime.strptime(args.until, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+        # --until is a date, and users mean "through the end of that day".
+        # Parsing to midnight would silently drop every message sent that day.
+        until = datetime.strptime(args.until, "%Y-%m-%d").replace(
+            hour=23, minute=59, second=59, microsecond=999999, tzinfo=timezone.utc
+        )
 
     chat_ids = list(args.chat_id) if args.chat_id else None
 

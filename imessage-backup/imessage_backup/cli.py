@@ -267,6 +267,16 @@ def _run(args, output_dir: Path) -> int:
         if config.skip_attachments:
             print_warning("Attachments were skipped (--skip-attachments).")
 
+        html_failures = sum(
+            getattr(e, "render_failures", 0) for e in exporters
+        )
+        if html_failures:
+            print_error(
+                f"{html_failures} conversation(s) could not be rendered to HTML — "
+                f"see {output_dir / 'export.log'} for details. "
+                "JSON output is unaffected."
+            )
+
         if config.no_verify:
             print_warning("Consistency check skipped (--no-verify).")
             return 0

@@ -30,10 +30,10 @@
 
 <div class="conversation" id="conversation">
 
+{# `messages` excludes tapbacks; they are attached to their target message
+   as .tapbacks and rendered as chips below the bubble. #}
 {% set ns = namespace(last_date="") %}
 {% for message in messages %}
-  {% if message.is_tapback %}{% continue %}{% endif %}
-
   {% set msg_date = message.date.strftime('%Y-%m-%d') %}
   {% if msg_date != ns.last_date %}
     {% set ns.last_date = msg_date %}
@@ -69,19 +69,18 @@
                 <div class="attachment-missing">📎 Attachment not available{% if att.filename %} ({{ att.filename.name }}){% endif %}</div>
               {% elif att.mime_type and att.mime_type.startswith('image/') %}
                 <img class="attachment-image lazy"
-                     data-src="{{ att.dest_path.relative_to(output_dir) if att.dest_path else '#' }}"
+                     data-src="{{ asset_href(att.dest_path) }}"
                      alt="Image attachment" loading="lazy">
               {% elif att.mime_type and att.mime_type.startswith('video/') %}
                 <video class="attachment-video" controls preload="none">
-                  <source src="{{ att.dest_path.relative_to(output_dir) if att.dest_path else '#' }}" type="{{ att.mime_type }}">
+                  <source src="{{ asset_href(att.dest_path) }}" type="{{ att.mime_type }}">
                 </video>
               {% elif att.mime_type and att.mime_type.startswith('audio/') %}
                 <audio class="attachment-audio" controls preload="none">
-                  <source src="{{ att.dest_path.relative_to(output_dir) if att.dest_path else '#' }}" type="{{ att.mime_type }}">
+                  <source src="{{ asset_href(att.dest_path) }}" type="{{ att.mime_type }}">
                 </audio>
               {% else %}
-                <a class="attachment-file"
-                   href="{{ att.dest_path.relative_to(output_dir) if att.dest_path else '#' }}" download>
+                <a class="attachment-file" href="{{ asset_href(att.dest_path) }}" download>
                   <span class="attachment-file-icon">📎</span>
                   {{ att.filename.name if att.filename else 'Attachment' }}
                 </a>

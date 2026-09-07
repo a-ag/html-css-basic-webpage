@@ -1,2 +1,0 @@
-[console_scripts]
-imessage-backup = imessage_backup.cli:main

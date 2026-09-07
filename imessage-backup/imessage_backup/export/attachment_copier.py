@@ -83,62 +83,77 @@ class AttachmentCopier:
 
         src = attachment.filename
         if src is None or not src.exists():
-            attachment.originally_missing = True
             if src:
                 log.debug("Attachment missing from disk (possibly iCloud): %s", src)
             else:
                 log.debug("Attachment has no filename (rowid=%s)", attachment.rowid)
-            # Still record it so the manifest tracks missing attachments
-            placeholder_sha = f"MISSING_{attachment.guid}"
-            record = AttachmentRecord(
-                source_path=src,
-                dest_path=self._output_dir / "attachments" / "missing" / attachment.guid,
-                sha256=placeholder_sha,
-                size_bytes=0,
-                mime_type=attachment.mime_type,
-                originally_missing=True,
-            )
-            self._records.append(record)
-            attachment.dest_path = record.dest_path
-            attachment.sha256 = placeholder_sha
-            return attachment
+            return self._record_missing(attachment, src)
 
         # Compute SHA256 to deduplicate
         try:
             sha256 = _sha256_file(src)
         except OSError as exc:
             log.warning("Cannot read attachment %s: %s", src, exc)
-            attachment.originally_missing = True
-            return attachment
+            return self._record_missing(attachment, src)
 
         # Determine destination
         ext = src.suffix.lower()
         dest = _dest_for_sha256(self._output_dir, sha256, ext)
 
-        # Dedup: if we've already copied this exact file, reuse it
+        # Dedup: if we've already copied this exact file, point at the existing
+        # copy and do NOT emit a second manifest record for it. Emitting one per
+        # reference would inflate attachment_count and attachment_bytes_total,
+        # and make the checker verify the same file many times over.
         if sha256 in self._seen_sha256:
             existing_dest = self._seen_sha256[sha256]
             attachment.dest_path = existing_dest
             attachment.sha256 = sha256
             log.debug("Deduplication: reusing %s for %s", existing_dest, src)
-        else:
+            return attachment
+
+        try:
             dest.parent.mkdir(parents=True, exist_ok=True)
             if not dest.exists():
                 shutil.copy2(src, dest)
                 log.debug("Copied %s → %s", src, dest)
-            self._seen_sha256[sha256] = dest
-            attachment.dest_path = dest
-            attachment.sha256 = sha256
+            size_bytes = dest.stat().st_size
+        except OSError as exc:
+            log.warning("Cannot write attachment %s → %s: %s", src, dest, exc)
+            return self._record_missing(attachment, src)
 
+        self._seen_sha256[sha256] = dest
+        attachment.dest_path = dest
+        attachment.sha256 = sha256
+
+        self._records.append(
+            AttachmentRecord(
+                source_path=src,
+                dest_path=dest,
+                sha256=sha256,
+                size_bytes=size_bytes,
+                mime_type=attachment.mime_type,
+                originally_missing=False,
+            )
+        )
+        return attachment
+
+    def _record_missing(
+        self, attachment: Attachment, src: Optional[Path]
+    ) -> Attachment:
+        """Mark an attachment as unavailable and record it for the manifest."""
+        attachment.originally_missing = True
+        placeholder_sha = f"MISSING_{attachment.guid}"
         record = AttachmentRecord(
             source_path=src,
-            dest_path=dest,
-            sha256=sha256,
-            size_bytes=dest.stat().st_size,
+            dest_path=self._output_dir / "attachments" / "missing" / attachment.guid,
+            sha256=placeholder_sha,
+            size_bytes=0,
             mime_type=attachment.mime_type,
-            originally_missing=False,
+            originally_missing=True,
         )
         self._records.append(record)
+        attachment.dest_path = None
+        attachment.sha256 = placeholder_sha
         return attachment
 
     def get_all_records(self) -> list[AttachmentRecord]:

@@ -23,20 +23,71 @@ log = logging.getLogger(__name__)
 
 # macOS epoch offset from Unix epoch (seconds)
 _MACOS_EPOCH_OFFSET = 978307200
-# Threshold: if date > this value it's in nanoseconds (macOS 10.13+)
-_NANOSECOND_THRESHOLD = 1_000_000_000_000_000_000  # 1e18
+
+# macOS 10.13+ stores message dates in NANOSECONDS since 2001-01-01; older
+# databases use SECONDS. The two ranges are far apart, so a single threshold
+# separates them unambiguously: 1e11 seconds since 2001 is the year 5138,
+# while any nanosecond value after 2004 already exceeds 1e17.
+_NANOSECOND_THRESHOLD = 100_000_000_000  # 1e11
+_NANOSECONDS_PER_SECOND = 1_000_000_000
+
+# Cache of the detected date scale, keyed by id(connection).
+#
+# sqlite3.Connection supports neither weak references nor attribute assignment,
+# so the connection itself is stored alongside the value. That strong reference
+# is load-bearing: without it a closed connection could be collected and a new
+# one allocated at the same address, silently inheriting the wrong scale. The
+# cache is bounded because a stale entry pins a connection object.
+_DATE_SCALE_CACHE: dict[int, tuple[sqlite3.Connection, int]] = {}
+_DATE_SCALE_CACHE_MAX = 8
+
+_SQL_MAX_DATE = "SELECT MAX(date) FROM message"
 
 
-def _to_datetime(macos_ts: Optional[int]) -> datetime:
-    """Convert a macOS timestamp (seconds or nanoseconds since 2001-01-01) to UTC datetime."""
+def detect_date_scale(conn: sqlite3.Connection) -> int:
+    """
+    Return the divisor that converts this database's `date` values to seconds.
+
+    Returns 1_000_000_000 for nanosecond databases (macOS 10.13+) and 1 for
+    legacy second-based databases. Detected once per connection and cached,
+    because comparison values used in WHERE clauses must be built in the same
+    unit the column actually stores.
+    """
+    key = id(conn)
+    cached = _DATE_SCALE_CACHE.get(key)
+    if cached is not None and cached[0] is conn:
+        return cached[1]
+
+    scale = _NANOSECONDS_PER_SECOND  # safe default for modern databases
+    try:
+        row = conn.execute(_SQL_MAX_DATE).fetchone()
+        max_date = row[0] if row and row[0] is not None else 0
+        scale = _NANOSECONDS_PER_SECOND if max_date > _NANOSECOND_THRESHOLD else 1
+        log.debug("Detected date scale: %d (max date value %s)", scale, max_date)
+    except sqlite3.Error as exc:
+        log.warning("Could not detect date scale (%s); assuming nanoseconds", exc)
+
+    if len(_DATE_SCALE_CACHE) >= _DATE_SCALE_CACHE_MAX:
+        _DATE_SCALE_CACHE.clear()
+    _DATE_SCALE_CACHE[key] = (conn, scale)
+    return scale
+
+
+def _to_datetime(macos_ts: Optional[int], scale: int = _NANOSECONDS_PER_SECOND) -> datetime:
+    """Convert a macOS `date` column value to a UTC datetime."""
     if macos_ts is None or macos_ts == 0:
         return datetime(2001, 1, 1, tzinfo=timezone.utc)
-    if macos_ts > _NANOSECOND_THRESHOLD:
-        macos_ts = macos_ts // 1_000_000_000
-    unix_ts = macos_ts + _MACOS_EPOCH_OFFSET
+
+    # Guard against a mis-detected scale on a per-value basis.
+    if scale == 1 and macos_ts > _NANOSECOND_THRESHOLD:
+        scale = _NANOSECONDS_PER_SECOND
+
+    seconds = macos_ts // scale if scale > 1 else macos_ts
+    unix_ts = seconds + _MACOS_EPOCH_OFFSET
     try:
         return datetime.fromtimestamp(unix_ts, tz=timezone.utc)
     except (OSError, OverflowError, ValueError):
+        log.warning("Out-of-range message date value: %s (scale %d)", macos_ts, scale)
         return datetime(2001, 1, 1, tzinfo=timezone.utc)
 
 
@@ -172,7 +223,8 @@ def count_messages_for_chat(
     until: Optional[datetime] = None,
 ) -> int:
     """Return the total message count for a chat within the optional date range."""
-    date_filter, params = _build_date_filter(since, until)
+    scale = detect_date_scale(conn)
+    date_filter, params = _build_date_filter(since, until, scale)
     sql = _SQL_MESSAGE_COUNT.format(date_filter=date_filter)
     row = conn.execute(sql, [chat_id] + params).fetchone()
     return row[0] if row else 0
@@ -191,7 +243,8 @@ def iter_messages(
     they are yielded as regular Message objects (associated_message_type != 0)
     so the caller can aggregate them.
     """
-    date_filter, params = _build_date_filter(since, until)
+    scale = detect_date_scale(conn)
+    date_filter, params = _build_date_filter(since, until, scale)
     sql = _SQL_MESSAGES.format(date_filter=date_filter)
 
     cursor = conn.execute(sql, [chat_id] + params)
@@ -215,7 +268,7 @@ def iter_messages(
             rowid=row["ROWID"],
             guid=row["guid"] or "",
             text=text,
-            date=_to_datetime(row["date"]),
+            date=_to_datetime(row["date"], scale),
             is_from_me=bool(row["is_from_me"]),
             handle_id=row["handle_id"],
             service=row["service"],
@@ -241,16 +294,23 @@ def iter_all_attachments(conn: sqlite3.Connection) -> Iterator[Attachment]:
 def _build_date_filter(
     since: Optional[datetime],
     until: Optional[datetime],
+    scale: int = _NANOSECONDS_PER_SECOND,
 ) -> tuple[str, list]:
-    """Build a SQL date filter clause and parameter list."""
+    """
+    Build a SQL date filter clause and parameter list.
+
+    `scale` must match the unit the `date` column actually stores (see
+    detect_date_scale). Comparing a seconds value against a nanoseconds
+    column silently matches zero rows, so this is not optional.
+    """
     clauses = []
     params = []
     if since:
-        macos_ts = int(since.timestamp()) - _MACOS_EPOCH_OFFSET
+        macos_ts = (int(since.timestamp()) - _MACOS_EPOCH_OFFSET) * scale
         clauses.append("AND m.date >= ?")
         params.append(macos_ts)
     if until:
-        macos_ts = int(until.timestamp()) - _MACOS_EPOCH_OFFSET
+        macos_ts = (int(until.timestamp()) - _MACOS_EPOCH_OFFSET) * scale
         clauses.append("AND m.date <= ?")
         params.append(macos_ts)
     return " ".join(clauses), params

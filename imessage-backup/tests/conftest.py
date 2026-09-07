@@ -102,12 +102,18 @@ def _create_schema(conn):
 # macOS epoch offset: Jan 1 2001 = Unix 978307200
 _EPOCH = 978307200
 
-def _mac_ts(year, month, day, hour=12, minute=0):
-    """Return a macOS epoch timestamp for the given date."""
-    import calendar
+# macOS 10.13+ (2017 onward) stores message dates in NANOSECONDS since 2001.
+# The fixture uses that unit because it is what real users' databases contain;
+# a seconds-based fixture would not exercise the code path they actually hit.
+_NANOSECONDS_PER_SECOND = 1_000_000_000
+
+
+def _mac_ts(year, month, day, hour=12, minute=0, nanoseconds=True):
+    """Return a macOS `date` column value for the given date."""
     import datetime
     dt = datetime.datetime(year, month, day, hour, minute, tzinfo=datetime.timezone.utc)
-    return int(dt.timestamp()) - _EPOCH
+    seconds = int(dt.timestamp()) - _EPOCH
+    return seconds * _NANOSECONDS_PER_SECOND if nanoseconds else seconds
 
 
 def _insert_sample_data(conn):

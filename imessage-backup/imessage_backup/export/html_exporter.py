@@ -10,11 +10,19 @@ Uses Jinja2's stream() API to avoid buffering entire conversations in memory.
 from __future__ import annotations
 
 import logging
+import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-from ..db.models import Chat, Handle, Message, REACTION_EMOJI, REACTION_LABELS
+from ..db.models import (
+    REACTION_EMOJI,
+    REACTION_LABELS,
+    Chat,
+    Handle,
+    Message,
+    Tapback,
+)
 from .base import ConversationSummary, Exporter
 
 log = logging.getLogger(__name__)
@@ -58,8 +66,14 @@ class HTMLExporter(Exporter):
         self._html_dir = output_dir / "html"
         self._html_dir.mkdir(parents=True, exist_ok=True)
 
+        self._templates_dir = templates_dir
+        # Conversations whose HTML could not be written. Surfaced by the CLI so
+        # a template fault cannot masquerade as a successful export.
+        self.render_failures = 0
+
         if _JINJA2_AVAILABLE:
             self._env = _make_jinja_env(templates_dir)
+            self._copy_assets()
         else:
             self._env = None
 
@@ -106,8 +120,11 @@ class HTMLExporter(Exporter):
             or chat.chat_identifier
         )
 
+        rendered = False
         if _JINJA2_AVAILABLE and self._env and self._current_path:
-            self._render_conversation(chat, display_name)
+            rendered = self._render_conversation(chat, display_name)
+        if not rendered:
+            self.render_failures += 1
 
         summary = ConversationSummary(
             chat_id=chat.rowid,
@@ -119,53 +136,126 @@ class HTMLExporter(Exporter):
             message_count_written=len(self._messages),
             icloud_placeholder_count=self._placeholder_count,
             attachment_count=self._attachment_count,
-            html_path=self._current_path,
+            html_path=self._current_path if rendered else None,
         )
 
         # Clear buffer
         self._messages = []
         return summary
 
-    def _render_conversation(self, chat: Chat, display_name: str) -> None:
-        """Render the conversation HTML file using Jinja2."""
+    def _copy_assets(self) -> None:
+        """
+        Copy templates/assets/ into <output_dir>/assets/.
+
+        The pages link to assets/style.css and assets/script.js. Without this
+        the export renders as unstyled HTML and, because images are lazy-loaded
+        via data-src by script.js, no attachment images would appear at all.
+        """
+        src_assets = self._templates_dir / "assets"
+        if not src_assets.is_dir():
+            log.warning("Template assets directory not found: %s", src_assets)
+            return
+
+        dest_assets = self._output_dir / "assets"
+        dest_assets.mkdir(parents=True, exist_ok=True)
+        for item in src_assets.iterdir():
+            if item.is_file():
+                try:
+                    shutil.copy2(item, dest_assets / item.name)
+                except OSError as exc:
+                    log.warning("Could not copy asset %s: %s", item.name, exc)
+        log.debug("Copied HTML assets → %s", dest_assets)
+
+    def _asset_href(self, dest_path: Optional[Path]) -> str:
+        """
+        Build the href for an attachment as seen from a conversation page.
+
+        Conversation pages live in <output_dir>/html/ while attachments live in
+        <output_dir>/attachments/, so the link must climb one level. Returning a
+        path relative to output_dir instead would resolve to
+        <output_dir>/html/attachments/... and every attachment would 404.
+        """
+        if dest_path is None:
+            return ""
+        try:
+            rel = dest_path.relative_to(self._output_dir)
+        except ValueError:
+            return dest_path.as_uri()
+        return "../" + rel.as_posix()
+
+    def _render_conversation(self, chat: Chat, display_name: str) -> bool:
+        """
+        Render the conversation HTML file. Returns True on success.
+
+        A template problem affects every conversation identically, so failures
+        are counted and reported by the caller rather than only logged — an
+        export that produced no HTML must not be announced as a success.
+        """
         try:
             template = self._env.get_template("conversation.html.j2")
         except jinja2.TemplateNotFound:
-            log.warning("conversation.html.j2 template not found — skipping HTML render")
-            return
+            log.error("conversation.html.j2 template not found — cannot render HTML")
+            return False
+        except jinja2.TemplateSyntaxError as exc:
+            log.error(
+                "conversation.html.j2 has a syntax error at line %s: %s",
+                exc.lineno, exc.message,
+            )
+            return False
 
-        # Build tapback index: message_guid → list[Tapback]
-        # We pass this alongside messages so the template can look up reactions
+        # Build tapback index: target message guid → reacting messages.
+        # iMessage prefixes the target guid with a part specifier for
+        # multi-part messages (e.g. "p:0/<guid>"), so normalise before indexing.
+        # Reacting rows are Message records; convert them to Tapback objects,
+        # which is what both the template and the JSON serializer expect. Passing
+        # the raw Message through would leave `reaction_type` undefined and the
+        # reaction would silently vanish from the rendered page.
         tapback_index: dict[str, list] = {}
         for msg in self._messages:
             if msg.is_tapback and msg.associated_message_guid:
-                key = msg.associated_message_guid
-                tapback_index.setdefault(key, []).append(msg)
+                key = msg.associated_message_guid.rsplit("/", 1)[-1]
+                tapback_index.setdefault(key, []).append(
+                    Tapback(
+                        message_guid=msg.guid,
+                        associated_message_guid=msg.associated_message_guid,
+                        reaction_type=msg.associated_message_type,
+                        sender_handle_id=msg.handle_id,
+                        date=msg.date,
+                        is_from_me=msg.is_from_me,
+                    )
+                )
 
-        # Attach tapbacks to their target messages
+        # Attach tapbacks to their targets and drop them from the main flow.
+        # Filtering here rather than in the template keeps the template free of
+        # loop-control tags, which Jinja only supports via an optional extension.
+        renderable = []
         for msg in self._messages:
+            if msg.is_tapback:
+                continue
             if msg.guid in tapback_index:
                 msg.tapbacks = tapback_index[msg.guid]
+            renderable.append(msg)
 
         context = {
             "chat": chat,
             "handles": self._current_handles,
             "contact_names": self._current_contact_names,
-            "messages": self._messages,
+            "messages": renderable,
             "icloud_placeholder_count": self._placeholder_count,
             "export_date": datetime.now(timezone.utc).strftime("%B %-d, %Y"),
-            "output_dir": self._output_dir,
+            "asset_href": self._asset_href,
             "reaction_emoji": REACTION_EMOJI,
             "reaction_labels": REACTION_LABELS,
         }
 
         try:
             with open(self._current_path, "w", encoding="utf-8") as f:
-                stream = template.stream(context)
-                stream.dump(f)
+                template.stream(context).dump(f)
             log.debug("Rendered HTML for chat %d → %s", chat.rowid, self._current_path)
+            return True
         except Exception as exc:
             log.error("Failed to render HTML for chat %d: %s", chat.rowid, exc)
+            return False
 
     def finalize(self, summaries: list[ConversationSummary]) -> None:
         """Render the index.html listing all conversations."""

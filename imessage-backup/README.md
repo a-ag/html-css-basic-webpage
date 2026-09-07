@@ -112,10 +112,21 @@ The tool needs Full Disk Access to read `~/Library/Messages/chat.db`:
 
 ## Technical Details
 
-- **Snapshot-first**: Copies `chat.db` + WAL files to a temp dir before reading — safe even while iMessage is running
+- **Snapshot-first**: Uses SQLite's Online Backup API to take a transactionally
+  consistent copy before reading, so the export is safe even while Messages is
+  running. (Copying `chat.db`, `-wal` and `-shm` one after another is *not*
+  atomic — a commit landing between copies yields a torn snapshot.)
 - **Streaming**: Processes one message at a time — no RAM limit on conversation size
 - **SHA256 deduplication**: Forwarded photos stored only once in `attachments/`
-- **macOS Ventura+ support**: Decodes `attributedBody` BLOB (NSKeyedArchiver plist) for messages where `text` is NULL
+- **macOS Ventura+ support**: Decodes the `attributedBody` column for messages
+  where `text` is NULL. That column holds Apple's **typedstream** format (magic
+  bytes `\x04\x0bstreamtyped`), *not* a binary plist — `plistlib` raises
+  `InvalidFileException` on it, which would silently blank every message body on
+  Ventura and later.
+- **Timestamp units**: macOS 10.13+ stores dates in nanoseconds since 2001-01-01
+  while older databases use seconds. The unit is detected per database and used
+  for both decoding and date-range filtering, since comparing a seconds value
+  against a nanosecond column matches zero rows.
 - **iCloud placeholders**: Rows where both `text` and `attributedBody` are NULL are exported as placeholder entries and counted separately
 
 ## Running Tests
