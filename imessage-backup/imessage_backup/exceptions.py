@@ -39,3 +39,8 @@ class ConsistencyError(IMessageBackupError):
 class ContactsUnavailableError(IMessageBackupError):
     """Raised when the AddressBook database cannot be accessed (non-fatal, handled gracefully)."""
     exit_code = 1
+
+
+class OutputDirectoryNotEmptyError(IMessageBackupError):
+    """Raised when the output directory holds unrelated files that could be overwritten."""
+    exit_code = 1

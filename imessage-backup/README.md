@@ -110,6 +110,31 @@ The tool needs Full Disk Access to read `~/Library/Messages/chat.db`:
 2. Click **+** and add your **Terminal** app (or the Python binary)
 3. Restart Terminal and re-run
 
+## Data Safety
+
+This tool is **read-only with respect to your existing data**. It never deletes,
+moves, or modifies anything it did not create.
+
+- **Your `chat.db` is only ever opened read-only.** This is enforced, not
+  incidental: opening a WAL-mode database read-write lets SQLite run recovery
+  and checkpoint on close, which rewrites the live database. The snapshot is
+  taken over a `mode=ro` handle, and if that path fails the fallback copies the
+  files out first and does any recovery work on the copy.
+- **Attachments are copied, never moved.** Source files keep their contents and
+  timestamps.
+- **Messages.app is never asked to do anything**, and no AppleScript is used.
+- **The output directory is guarded.** If it already contains files this tool
+  did not create, the run aborts rather than writing over them. Pass `--force`
+  to override.
+- **Nothing is ever deleted.** The only `unlink` in the codebase removes a
+  temporary file the tool itself just created while writing `manifest.json`
+  atomically.
+- **Re-running is safe.** A second run regenerates its own output in place;
+  `--resume` skips conversations already exported.
+
+Verified by tests that fingerprint (SHA256 + size + mtime) the source database
+and attachment files before and after a full export and assert nothing changed.
+
 ## Technical Details
 
 - **Snapshot-first**: Uses SQLite's Online Backup API to take a transactionally

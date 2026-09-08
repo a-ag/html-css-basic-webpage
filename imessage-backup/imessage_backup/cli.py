@@ -26,7 +26,7 @@ from .consistency.manifest import ManifestWriter, _sha256_file
 from .contacts.resolver import ContactResolver
 from .db.connection import SnapshotConnection
 from .db.queries import count_messages_for_chat, iter_chats, iter_messages, load_all_handles
-from .exceptions import IMessageBackupError
+from .exceptions import IMessageBackupError, OutputDirectoryNotEmptyError
 from .export.attachment_copier import AttachmentCopier
 from .export.base import ConversationSummary
 from .export.html_exporter import HTMLExporter
@@ -96,6 +96,8 @@ Examples:
                      help="Do not copy attachment files")
 
     ctl = p.add_argument_group("Execution")
+    ctl.add_argument("--force", action="store_true",
+                     help="Write into a non-empty output directory (may overwrite files)")
     ctl.add_argument("--resume", action="store_true",
                      help="Skip chats that already have output files")
     ctl.add_argument("--no-verify", action="store_true",
@@ -118,6 +120,11 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
 
     output_dir = Path(args.output_dir).expanduser().resolve()
+    try:
+        _guard_output_dir(output_dir, force=args.force)
+    except IMessageBackupError as exc:
+        print_error(str(exc))
+        return exc.exit_code
     output_dir.mkdir(parents=True, exist_ok=True)
 
     log_file = Path(args.log_file) if args.log_file else output_dir / "export.log"
@@ -334,6 +341,43 @@ def _verify_only(config, output_dir: Path) -> int:
     else:
         print_error("Verification FAILED — see consistency_report.json for details.")
         return 2
+
+
+#: Entries this tool creates and may therefore safely reuse.
+_OWNED_ENTRIES = {
+    "index.html", "manifest.json", "consistency_report.json", "export.log",
+    "json", "html", "attachments", "assets",
+}
+
+
+def _guard_output_dir(output_dir: Path, force: bool = False) -> None:
+    """
+    Refuse to write into a directory holding unrelated files.
+
+    The exporter writes index.html, manifest.json and several subdirectories.
+    Pointed at, say, ~/Documents it would drop those on top of whatever is
+    already there and could overwrite an existing index.html. Rather than risk
+    someone's files, stop unless the directory is empty, is a previous backup,
+    or --force is given.
+    """
+    if force or not output_dir.exists():
+        return
+    if not output_dir.is_dir():
+        raise OutputDirectoryNotEmptyError(
+            f"Output path {output_dir} exists and is not a directory."
+        )
+
+    foreign = [p.name for p in output_dir.iterdir() if p.name not in _OWNED_ENTRIES]
+    if not foreign:
+        return
+
+    preview = ", ".join(sorted(foreign)[:5])
+    more = f" (and {len(foreign) - 5} more)" if len(foreign) > 5 else ""
+    raise OutputDirectoryNotEmptyError(
+        f"{output_dir} already contains unrelated files: {preview}{more}.\n"
+        "Refusing to write here so nothing of yours is overwritten. Choose an "
+        "empty directory, or pass --force if you are sure."
+    )
 
 
 def _chat_display_name(chat, contact_names: dict) -> str:

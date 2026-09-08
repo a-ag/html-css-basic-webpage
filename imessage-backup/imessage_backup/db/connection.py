@@ -77,30 +77,84 @@ class SnapshotConnection:
     # -- snapshot creation -----------------------------------------------
 
     def _make_snapshot(self, source: Path, dest: Path) -> None:
-        """Create a consistent snapshot of `source` at `dest`."""
-        # 1. Preferred: Online Backup API from a read-only source connection.
-        if self._try_backup_api(source, dest, read_only=True):
+        """
+        Create a consistent snapshot of `source` at `dest`.
+
+        SAFETY INVARIANT: the source database is only ever *read*. It is never
+        opened with a writable handle. That matters because opening a WAL
+        database read-write lets SQLite run recovery and checkpoint on close,
+        which rewrites the user's live chat.db and truncates its -wal. This
+        tool must never modify the Messages database, so when the read-only
+        path fails the fallback copies the files out first and does any
+        recovery work on the copy instead.
+        """
+        # 1. Preferred: Online Backup API over a strictly read-only handle.
+        if self._try_backup_api(source, dest):
             return
 
-        # 2. WAL databases need to map the -shm file, which a read-only
-        #    connection cannot always do. Retry with a normal connection; the
-        #    backup API only reads from the source.
-        log.debug("Read-only backup failed; retrying with a read-write handle.")
-        if self._try_backup_api(source, dest, read_only=False):
-            return
-
-        # 3. Last resort: copy the WAL triplet. Not atomic — warn loudly.
-        log.warning(
-            "SQLite backup API unavailable for %s; falling back to a file copy. "
-            "If Messages is running, this snapshot may be inconsistent — quit "
-            "Messages and re-run if the consistency check reports problems.",
-            source,
+        # 2. Fallback: copy the WAL triplet (a pure read of the source), then
+        #    consolidate the copy into a single clean database. Any WAL replay
+        #    happens against our temporary copy, never the original.
+        log.debug(
+            "Read-only backup API unavailable; copying WAL triplet and "
+            "consolidating the copy instead."
         )
-        self._copy_wal_triplet(source, dest)
+        staging = dest.parent / f"staging_{dest.name}"
+        self._copy_wal_triplet(source, staging)
 
-    def _try_backup_api(self, source: Path, dest: Path, read_only: bool) -> bool:
-        """Attempt a consistent copy via sqlite3's backup API. Returns success."""
-        uri = f"file:{source}?mode=ro" if read_only else f"file:{source}"
+        if self._consolidate_copy(staging, dest):
+            return
+
+        # 3. Last resort: use the raw copy as-is.
+        log.warning(
+            "Could not consolidate the copied database. Using the raw file copy, "
+            "which is not atomic — if Messages was writing during the copy this "
+            "snapshot may be inconsistent. Quit Messages and re-run if the "
+            "consistency check reports problems. (Your original chat.db was not "
+            "modified.)"
+        )
+        if staging.exists():
+            shutil.copy2(staging, dest)
+        for ext in ("-shm", "-wal"):
+            side = staging.parent / (staging.name + ext)
+            if side.exists():
+                shutil.copy2(side, dest.parent / (dest.name + ext))
+
+    def _consolidate_copy(self, staging: Path, dest: Path) -> bool:
+        """
+        Collapse a copied WAL triplet into a single self-contained database.
+
+        Operates only on our temporary copy, so the read-write handle used here
+        can never reach the user's original database.
+        """
+        src_conn = None
+        dst_conn = None
+        try:
+            src_conn = sqlite3.connect(str(staging), timeout=30.0)
+            dst_conn = sqlite3.connect(str(dest))
+            src_conn.backup(dst_conn)
+            dst_conn.commit()
+            log.debug("Consolidated copied database → %s", dest)
+            return True
+        except sqlite3.Error as exc:
+            log.debug("Could not consolidate copied database: %s", exc)
+            return False
+        finally:
+            for conn in (src_conn, dst_conn):
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+
+    def _try_backup_api(self, source: Path, dest: Path) -> bool:
+        """
+        Attempt a consistent copy via sqlite3's backup API. Returns success.
+
+        The source handle is always opened `mode=ro`; this function must never
+        acquire write access to the user's database.
+        """
+        uri = f"file:{source}?mode=ro"
         src_conn = None
         dst_conn = None
         try:
@@ -108,9 +162,7 @@ class SnapshotConnection:
             dst_conn = sqlite3.connect(str(dest))
             src_conn.backup(dst_conn)
             dst_conn.commit()
-            log.debug(
-                "Snapshot created via backup API (read_only=%s) → %s", read_only, dest
-            )
+            log.debug("Snapshot created via read-only backup API → %s", dest)
             return True
         except sqlite3.Error as exc:
             msg = str(exc).lower()
@@ -123,7 +175,7 @@ class SnapshotConnection:
                         "Access to your terminal in System Settings → Privacy & "
                         "Security → Full Disk Access, then re-run."
                     ) from exc
-            log.debug("Backup API attempt failed (read_only=%s): %s", read_only, exc)
+            log.debug("Read-only backup API attempt failed: %s", exc)
             return False
         finally:
             for conn in (src_conn, dst_conn):

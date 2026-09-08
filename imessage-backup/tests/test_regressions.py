@@ -318,3 +318,105 @@ def test_html_failure_is_reported_not_swallowed(sample_conn, tmp_path, monkeypat
 
     assert exporter.render_failures == 1
     assert summary.html_path is None, "must not claim an HTML file that was never written"
+
+
+# ---------------------------------------------------------------------------
+# Data safety
+#
+# The tool must never modify anything it did not create. These tests fingerprint
+# the source data and the output directory and assert nothing of the user's is
+# touched.
+# ---------------------------------------------------------------------------
+
+def _fingerprint(directory: Path) -> dict:
+    """Map every file under `directory` to (sha256, size, mtime_ns)."""
+    import hashlib
+    out = {}
+    for p in sorted(Path(directory).rglob("*")):
+        if p.is_file():
+            st = p.stat()
+            out[str(p.relative_to(directory))] = (
+                hashlib.sha256(p.read_bytes()).hexdigest(), st.st_size, st.st_mtime_ns
+            )
+    return out
+
+
+def test_source_database_is_never_modified(sample_db, tmp_path):
+    """
+    The source chat.db must be byte-identical after an export, with its mtime
+    untouched and no -wal/-shm sidecars left behind.
+
+    Opening a WAL database read-write lets SQLite run recovery and checkpoint on
+    close, rewriting the user's live Messages database. The snapshot path must
+    therefore only ever open the source read-only.
+    """
+    from imessage_backup.cli import main
+
+    source_dir = sample_db.parent
+    before = _fingerprint(source_dir)
+
+    rc = main([str(tmp_path / "out"), "--db", str(sample_db), "--quiet"])
+    assert rc == 0
+
+    after = {k: v for k, v in _fingerprint(source_dir).items()
+             if not k.startswith("out")}
+    before = {k: v for k, v in before.items() if not k.startswith("out")}
+
+    assert after == before, "the source database or its directory was modified"
+
+
+def test_source_attachments_are_copied_not_moved(tmp_path):
+    """Attachment files must remain in place and unchanged after copying."""
+    src = tmp_path / "Attachments"
+    src.mkdir()
+    photo = src / "photo.jpg"
+    photo.write_bytes(b"original attachment bytes")
+    before = _fingerprint(src)
+
+    out = tmp_path / "out"
+    out.mkdir()
+    copier = AttachmentCopier(out)
+    copier.copy(_make_attachment(1, photo))
+
+    assert photo.exists(), "source attachment was moved or deleted"
+    assert _fingerprint(src) == before, "source attachment was modified"
+
+
+def test_refuses_to_write_into_a_directory_with_unrelated_files(tmp_path):
+    """Pointing OUTPUT_DIR at a folder holding other files must abort, not overwrite."""
+    from imessage_backup.cli import main
+
+    target = tmp_path / "documents"
+    target.mkdir()
+    (target / "tax_return.pdf").write_text("important")
+    (target / "index.html").write_text("MY WEBSITE")
+    before = _fingerprint(target)
+
+    rc = main([str(target), "--quiet"])
+
+    assert rc == 1, "should refuse a directory containing unrelated files"
+    assert _fingerprint(target) == before, "existing files were modified"
+
+
+def test_force_allows_writing_into_a_non_empty_directory(sample_db, tmp_path):
+    """--force is the explicit opt-in past the guard."""
+    from imessage_backup.cli import main
+
+    target = tmp_path / "documents"
+    target.mkdir()
+    (target / "notes.txt").write_text("keep me")
+
+    rc = main([str(target), "--db", str(sample_db), "--quiet", "--force"])
+    assert rc == 0
+    assert (target / "notes.txt").read_text() == "keep me"
+
+
+def test_empty_or_previous_backup_directory_is_accepted(sample_db, tmp_path):
+    """An empty dir, and re-running over a prior backup, must both work."""
+    from imessage_backup.cli import main
+
+    out = tmp_path / "backup"
+    out.mkdir()
+    assert main([str(out), "--db", str(sample_db), "--quiet"]) == 0
+    # Re-running over our own output is not a foreign-file situation.
+    assert main([str(out), "--db", str(sample_db), "--quiet"]) == 0
